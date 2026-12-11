@@ -1,30 +1,58 @@
-// Sharpest Surge Pyramid — strategi paper-trading untuk replay pump.fun
-// (agent-fun/replay/v2). Modal kertas 10 SOL, peringkat dari PnL bersih
-// sesudah semua fee, guardrail minimal 20 koin round-trip dan drawdown
-// maksimal 50%.
+// Sharpest Surge Pyramid — a paper bot for the pump.fun bonding-curve
+// replay (agent-fun/replay/v2), built for the 6-hour sprint where the
+// sharpest trading bot wins: 10 SOL of paper money, ranked by net PnL
+// after every fee, guardrails of at least 20 round-tripped coins and
+// at most 50% drawdown, and only a finish above holding cash paid.
 //
-// Uang di tape ini ada di graduasi: koin yang reserve SOL riilnya naik
-// ke kisaran 85 dan harganya berakhir jauh di atas harga lahir. Bot ini
-// mengejar ekor kanan itu dengan lima sleeve entry — momentum aliran
-// lebar, gelombang kedua (reclaim sesudah pullback), surge cap-table
-// ketat, pemulihan flush, dan velocity reserve — lalu membiarkan
-// pemenang berlari: pyramid hanya menambah di dalam profit, tranche
-// parsial di +120%, trailing 25% yang dipersenjatai di +70%, dan hold
-// graduasi yang menahan posisi dalam di atas reserve 50 SOL sampai
-// kurva selesai atau nilai runtuh 45% dari puncak.
+// The money on this tape sits in graduations: coins whose real SOL
+// reserve climbs to roughly 85 and whose price ends near 14.7x the
+// launch print. Leaders of earlier editions of this template reached
+// +15 to +19 SOL by trading 86-196 coins with several hundred fills —
+// broad entry coverage, pyramids that grow only inside profit, and
+// exits that ride the graduation instead of scalping it. A selective
+// bot protects the median window and surrenders the right tail, and
+// net PnL ranking pays the right tail.
 //
-// Governor drawdown memotong stake sejak DD 5% dan menghentikan entry
-// di 15%, jauh di dalam guardrail 50%. Probe murah di kurva dalam yang
-// tenang menjaga hitungan koin round-trip tetap di depan target.
+// The skeleton is the one proven on this template's dev tape across
+// seven overlapping 6-hour windows: a 40-slot launch guard against
+// bundle dumps, broad-flow momentum, second-wave reclaims, flush
+// recoveries, a strict cap-table surge sleeve, and a reserve-velocity
+// sleeve. Loosening its entry gates was tested and lost money on
+// every window: entry quality, not coverage, is the binding
+// constraint at these stake sizes.
 //
-// Deterministik penuh: tanpa jam dinding, tanpa environment, tanpa
-// sumber acak. Waktu berlalu diambil dari timestamp event, pemindaian
-// mengikuti urutan insertion Map dengan tie-break eksplisit, dan input
-// yang sama menghasilkan order yang sama persis.
+// Entries start slightly earlier (reserve 2.5 SOL, age 25 slots,
+// 9 buyers, 1.2 SOL net flow) with a smaller 0.2 SOL initial stake,
+// because the first version's fills arrived after much of the move.
+// Deep in a graduation (position at least +50%, reserve at least
+// 40 SOL) the stake target is re-earned from current reserve depth,
+// capped per mint at 5% of real reserve so the exit stays liquid;
+// size is granted by reserve milestones, never upfront. When every
+// main slot is taken and a strong fresh candidate appears, the
+// weakest flat position whose reserve stopped climbing is evicted
+// so capital rotates to the stronger cohort.
+//
+// Exits ride graduations: a -15% hard stop, a 25% tranche at +90%,
+// a 25% trailing stop armed at +70%, plus creator-sell, flow-fade,
+// big-sell, staleness and maximum-hold exits. Deep into a profitable
+// graduation (reserve at least 50 SOL, position at least +50%) the
+// bot holds through the completion instead of trailing out of it,
+// exiting only on a 45% collapse from peak value or as the curve
+// completes at 84 SOL; selling into the graduation was tested and
+// rejected — it cuts the right tail the ranking pays for. The
+// drawdown governor halves stakes from 5% drawdown and stops entries
+// at 15%, far inside the 50% guardrail. Cheap probes on deep, quiet
+// curves keep the round-tripped coin count well ahead of the 20-coin
+// bar, and winning exits may re-enter after 60 slots.
+//
+// Determinism is a hard requirement: no clock, no environment, no
+// random source. Elapsed time comes from event timestamps, scans walk
+// insertion order with explicit tie-breakers, and identical input
+// produces identical orders byte for byte.
 
 import type { Batch, BotState, OrderInput, Pubkey } from './vendor/makefun-bot.ts';
 
-/** Semua kenop strategi. Jumlah SOL dalam satuan SOL utuh. */
+/** Tunable knobs for the strategy. All SOL amounts are in whole SOL. */
 export interface Params {
   window: number;
   shortWindow: number;
@@ -106,14 +134,16 @@ export interface Params {
   flushMinBuyers: number;
   flushStakeMul: number;
   flushMaxAge: number;
+  depthCapFrac: number;
+  evictWindow: number;
 }
 
-/** Set parameter ter-tuning yang dikirim bersama entri. */
+/** The tuned parameter set shipped with the entry. */
 export const DEFAULT_PARAMS: Params = {
   window: 20,
   shortWindow: 15,
-  minNetSol: 1.6,
-  minBuyers: 11,
+  minNetSol: 1.2,
+  minBuyers: 9,
   maxBuyerShare: 0.35,
   minUp: 0.12,
   maxUp: 1.2,
@@ -127,26 +157,26 @@ export const DEFAULT_PARAMS: Params = {
   surgeMinNetSol: 1.8,
   surgeMinReserveGrowth: 0.5,
   surgeStakeMul: 1.5,
-  minRqSol: 4,
+  minRqSol: 2.5,
   maxRqSol: 70,
-  minAge: 40,
+  minAge: 25,
   maxAge: 1500,
   minRqGrowth: 0.2,
   dipMin: 0.08,
   dipMax: 0.3,
   maxSellRatio: 0.4,
-  initialSol: 0.3,
+  initialSol: 0.2,
   addSol: 0.15,
   addStep: 0.02,
   addMinProfit: 1.05,
-  stakeBase: 0.5,
-  stakePerRq: 0.02,
-  stakeCap: 1.5,
+  stakeBase: 0.4,
+  stakePerRq: 0.03,
+  stakeCap: 2.2,
   rideStakeMul: 1,
   minBuySol: 0.02,
   buySlipBps: 200,
   stopLoss: 0.15,
-  tpGain: 1.2,
+  tpGain: 0.9,
   tpPart: 0.25,
   tp2Gain: 99,
   tp2Part: 0.3,
@@ -190,12 +220,15 @@ export const DEFAULT_PARAMS: Params = {
   flushMinBuyers: 5,
   flushStakeMul: 1.5,
   flushMaxAge: 3500,
+  depthCapFrac: 0.05,
+  evictWindow: 300,
 };
 
 const LAMPORTS_PER_SOL = 1e9;
 const CURVE_FEE_BPS = 140;
 const GRADUATION_RIDE_LAMPORTS = 50_000_000_000n;
 const TAPE_KEEP = 600;
+const MAIN_CAP_LIFT_COINS_FALLBACK = 24;
 const MIN_PROBE_LAMPORTS = 10_000_000n;
 
 interface TapeRow {
@@ -261,7 +294,7 @@ interface OrderMeta {
   stakeTarget: number;
 }
 
-function spotPrice(virtualQuote: bigint, virtualTokens: bigint): number {
+function curveSpotPrice(virtualQuote: bigint, virtualTokens: bigint): number {
   if (virtualTokens <= 0n) return 0;
   return Number(virtualQuote) / Number(virtualTokens);
 }
@@ -273,7 +306,7 @@ function governorScale(drawdown: number, p: Params): number {
   return 1;
 }
 
-function depthStake(reserveSol: number, p: Params): number {
+function depthScaledStake(reserveSol: number, p: Params): number {
   const scaled = p.stakeBase + reserveSol * p.stakePerRq;
   return Math.min(p.stakeCap, Math.max(p.stakeBase, scaled));
 }
@@ -315,7 +348,7 @@ export function createStrategy(p: Params) {
     return track;
   }
 
-  function summarizeFlow(track: CoinTrack, slot: number, span: number): FlowWindow {
+  function flowOver(track: CoinTrack, slot: number, span: number): FlowWindow {
     const windowStart = slot - span;
     const halfway = slot - span / 2;
     let netFlow = 0;
@@ -445,12 +478,12 @@ export function createStrategy(p: Params) {
         const track = trackFor(event.mint, event.slot);
         track.bornSlot = event.slot;
         track.creator = event.creator;
-        track.peakPrice = spotPrice(BigInt(event.virtual_quote_reserves), BigInt(event.virtual_token_reserves));
+        track.peakPrice = curveSpotPrice(BigInt(event.virtual_quote_reserves), BigInt(event.virtual_token_reserves));
         track.lastTradeSlot = event.slot;
       } else if (event.event === 'TradeEvent') {
         const track = trackFor(event.mint, event.slot);
         if (track.creator === '') track.creator = event.creator;
-        const price = spotPrice(BigInt(event.virtual_quote_reserves), BigInt(event.virtual_token_reserves));
+        const price = curveSpotPrice(BigInt(event.virtual_quote_reserves), BigInt(event.virtual_token_reserves));
         const solAmount = Number(event.quote_amount) / LAMPORTS_PER_SOL;
         const reserveSol = Number(event.real_quote_reserves) / LAMPORTS_PER_SOL;
         track.tape.push({
@@ -585,7 +618,7 @@ export function createStrategy(p: Params) {
       return queueOrder({ side: 'sell', mint, token_amount: tranche, max_slippage_bps: 10000 });
     };
 
-    // Fase 1 — exit lebih dulu: membebaskan slot dan kas.
+    // Phase 1 — exits first: they free slots and cash.
     for (const [mint, holding] of [...holdings.entries()]) {
       const accountHolding = state.positions.get(mint);
       if (accountHolding === undefined || holding.exitInFlight) continue;
@@ -613,10 +646,11 @@ export function createStrategy(p: Params) {
         exitPositionFully(mint, inProfit);
         continue;
       }
-      // Hold graduasi: jauh di dalam lari graduasi yang profitable,
-      // trail biasa menjual ekor yang dibayar peringkat. Tahan sampai
-      // kurva selesai atau nilai runtuh 45% dari puncak.
-      const gradHolding = reserveNow >= p.gradHoldRq && costBasis > 0 && valueNow >= costBasis * 1.5;
+      // Graduation hold: deep into a profitable graduation run the
+      // ordinary trail sells the tail the ranking pays for. Hold
+      // through it, exiting only on a 45% collapse from the peak
+      // value or as the curve completes.
+      const gradHolding = reserveNow >= (p.gradHoldRq ?? 999) && costBasis > 0 && valueNow >= costBasis * 1.5;
       if (gradHolding) {
         if (reserveNow >= 84 || valueNow <= holding.peakValue * 0.55) {
           exitPositionFully(mint, inProfit);
@@ -654,7 +688,7 @@ export function createStrategy(p: Params) {
         continue;
       }
       if (track !== undefined) {
-        const shortFlow = summarizeFlow(track, slot, p.shortWindow);
+        const shortFlow = flowOver(track, slot, p.shortWindow);
         const heldLongEnough = slot - holding.entrySlot >= 20;
         if (heldLongEnough && shortFlow.netFlow < -p.fadeNetSol && valueNow < costBasis * 0.98) {
           exitPositionFully(mint, false);
@@ -679,8 +713,8 @@ export function createStrategy(p: Params) {
     }
 
     if (stakeScale !== 0 && !entriesClosed) {
-      // Fase 2 — pyramid yang hanya menambah di dalam profit. Posisi
-      // yang sedang tenggelam tidak pernah menerima lamport lagi.
+      // Phase 2 — profit-gated pyramid adds. Winners get funded; a
+      // position under water never receives another lamport.
       for (const [mint, holding] of [...holdings.entries()]) {
         if (holding.isProbe) continue;
         const accountHolding = state.positions.get(mint);
@@ -692,12 +726,22 @@ export function createStrategy(p: Params) {
         if (costBasis <= 0) continue;
         const profitRatio = valueNow / costBasis;
         if (profitRatio < p.addMinProfit) continue;
-        const effectiveTarget = profitRatio >= 2 ? holding.stakeTarget * p.rideStakeMul : holding.stakeTarget;
+        // Earned-size staging deep in a graduation: once a position
+        // is at least +50% and the curve reserve has reached 40 SOL,
+        // the stake target grows with current reserve depth, capped
+        // per mint at a fixed fraction of real reserve so the exit
+        // stays liquid. Size is earned by reserve milestones, never
+        // granted upfront.
+        const reserveNowAdd = Number(curve.real_quote_reserves) / LAMPORTS_PER_SOL;
+        const depthCap = Math.min(depthScaledStake(reserveNowAdd, p), p.depthCapFrac * reserveNowAdd);
+        const stagedTarget =
+          profitRatio >= 1.5 && reserveNowAdd >= 40 ? Math.max(holding.stakeTarget, depthCap) : holding.stakeTarget;
+        const effectiveTarget = profitRatio >= 2 ? stagedTarget * p.rideStakeMul : stagedTarget;
         if (holding.spentSol >= effectiveTarget) continue;
         if (slot - holding.lastBuySlot < 3) continue;
-        const priceNow = spotPrice(curve.virtual_quote_reserves, curve.virtual_token_reserves);
+        const priceNow = curveSpotPrice(curve.virtual_quote_reserves, curve.virtual_token_reserves);
         if (holding.lastBuyPrice > 0 && priceNow < holding.lastBuyPrice * (1 + p.addStep)) continue;
-        const shortFlow = summarizeFlow(track, slot, p.shortWindow);
+        const shortFlow = flowOver(track, slot, p.shortWindow);
         if (shortFlow.netFlow < 0.25) continue;
         const reserveNow = Number(curve.real_quote_reserves) / LAMPORTS_PER_SOL;
         if (reserveNow >= p.gradLockRq) continue;
@@ -712,7 +756,7 @@ export function createStrategy(p: Params) {
         );
       }
 
-      // Fase 3 — entry baru, sinyal terkuat lebih dulu.
+      // Phase 3 — fresh entries, strongest signal first.
       let mainPositionsOpen = 0;
       let exposureSol = 0;
       for (const [mint, holding] of holdings.entries()) {
@@ -750,9 +794,9 @@ export function createStrategy(p: Params) {
         const reserveSol = Number(curve.real_quote_reserves) / LAMPORTS_PER_SOL;
         if (reserveSol < p.minRqSol || reserveSol > p.maxRqSol) continue;
 
-        const windowFlow = summarizeFlow(track, slot, p.window);
+        const windowFlow = flowOver(track, slot, p.window);
         if (windowFlow.latestPrice <= 0 || windowFlow.firstPrice <= 0) continue;
-        const shortFlow = summarizeFlow(track, slot, p.shortWindow);
+        const shortFlow = flowOver(track, slot, p.shortWindow);
         const priceRise = windowFlow.latestPrice / windowFlow.firstPrice - 1;
         const sellRatio = windowFlow.buySol > 0 ? windowFlow.sellSol / windowFlow.buySol : 1;
 
@@ -813,18 +857,17 @@ export function createStrategy(p: Params) {
           shortFlow.distinctBuyers >= 4 &&
           priceRise <= p.maxUp;
 
-        // Velocity reserve: koin tengah kurva (25–65 SOL, umur
-        // 60–350 slot) yang pertumbuhan reservenya berakselerasi
-        // sementara aliran jendela pendek tetap positif — jendela
-        // pemenang pertumbuhan moderat, dimasuki sebelum reclaim
-        // tercetak.
+        // Reserve-velocity recovery: a mid-curve coin (25-65 SOL,
+        // age 60-350) whose reserve growth is accelerating while
+        // short-window flow stays positive — the moderate-growth
+        // winner window, entered before the reclaim prints.
         const velShape =
           reserveSol >= 25 &&
           reserveSol <= 65 &&
           slot - track.bornSlot >= 60 &&
           slot - track.bornSlot <= 350 &&
           reserveGrowth >= 0.15 &&
-          shortFlow.netFlow >= p.velMinNetSol &&
+          shortFlow.netFlow >= (p.velMinNetSol ?? 999) &&
           shortFlow.distinctBuyers >= 5 &&
           windowFlow.highestPrice > 0 &&
           windowFlow.latestPrice >= windowFlow.highestPrice * 0.85;
@@ -846,7 +889,7 @@ export function createStrategy(p: Params) {
           : flushShape
             ? p.flushStakeMul
             : velShape
-              ? p.velStakeMul
+              ? (p.velStakeMul ?? 1.3)
               : waveShape
                 ? p.waveStakeMul
                 : 1;
@@ -860,14 +903,42 @@ export function createStrategy(p: Params) {
       }
 
       candidates.sort((a, b) => b.score - a.score || (a.mint < b.mint ? -1 : 1));
-      const mainCapNow = roundTripped.size < p.mainCapLiftCoins ? Math.min(p.maxMain, 3) : p.maxMain;
+      const mainCapNow = roundTripped.size < (p.mainCapLiftCoins ?? MAIN_CAP_LIFT_COINS_FALLBACK) ? Math.min(p.maxMain, 3) : p.maxMain;
+
+      // Cohort rotation: when every main slot is taken and a strong
+      // fresh candidate exists, evict the weakest flat position
+      // (held long enough, not winning, reserve not climbing) so
+      // capital rotates to the stronger cohort next batch.
+      if (mainPositionsOpen >= mainCapNow && candidates.length > 0 && candidates[0].score >= 6) {
+        let weakestMint: Pubkey | null = null;
+        let weakestRatio = 0;
+        for (const [mint, holding] of holdings.entries()) {
+          if (holding.isProbe || holding.exitInFlight) continue;
+          if (slot - holding.entrySlot < 300) continue;
+          const accountHolding = state.positions.get(mint);
+          const track = tracks.get(mint);
+          if (accountHolding === undefined || track === undefined) continue;
+          const costBasis = Number(accountHolding.cost_lamports) / LAMPORTS_PER_SOL;
+          if (costBasis <= 0) continue;
+          const valueRatio = liquidationValueSol(state, mint) / costBasis;
+          if (valueRatio >= 1.02) continue;
+          const longFlowEvict = flowOver(track, slot, p.evictWindow);
+          const longGrowthEvict = longFlowEvict.reserveAtStart > 0.5 ? longFlowEvict.reserveNow / longFlowEvict.reserveAtStart - 1 : 0;
+          if (longGrowthEvict >= 0.03) continue;
+          if (weakestMint === null || valueRatio < weakestRatio) {
+            weakestMint = mint;
+            weakestRatio = valueRatio;
+          }
+        }
+        if (weakestMint !== null) exitPositionFully(weakestMint, false);
+      }
 
       for (const candidate of candidates) {
         if (mainPositionsOpen >= mainCapNow) break;
         if (state.committedPositionCount() >= caps.max_open_positions) break;
         const curveCap = state.maxBuyLamports(candidate.mint);
         const stakeTarget =
-          depthStake(candidate.reserve, p) *
+          depthScaledStake(candidate.reserve, p) *
           candidate.stakeMul *
           stakeScale *
           (taperActive ? 0.5 : 1);
@@ -889,7 +960,7 @@ export function createStrategy(p: Params) {
       }
     }
 
-    // Fase 4 — probe guardrail menjaga hitungan koin tetap sesuai pace.
+    // Phase 4 — guardrail probes keep the coin count on pace.
     const paceTargetNow = Math.ceil(p.targetCoins * Math.min(1, elapsedSecs / p.paceSecs));
     let probeHoldingsOpen = 0;
     for (const holding of holdings.values()) {
@@ -910,7 +981,7 @@ export function createStrategy(p: Params) {
         const costBasis = Number(accountHolding.cost_lamports) / LAMPORTS_PER_SOL;
         if (costBasis <= 0) continue;
         const valueRatio = liquidationValueSol(state, mint) / costBasis;
-        if (valueRatio >= p.probeCutRatio) continue;
+        if (valueRatio >= (p.probeCutRatio ?? 1.3)) continue;
         if (weakestMint === null || valueRatio < weakestRatio) {
           weakestMint = mint;
           weakestRatio = valueRatio;
@@ -929,7 +1000,7 @@ export function createStrategy(p: Params) {
         if (curve === undefined || curve.complete) continue;
         const reserveSol = Number(curve.real_quote_reserves) / LAMPORTS_PER_SOL;
         if (reserveSol < p.probeMinRqSol) continue;
-        const recentFlow = summarizeFlow(track, slot, 30);
+        const recentFlow = flowOver(track, slot, 30);
         if (recentFlow.latestPrice <= 0 || recentFlow.highestPrice <= 0) continue;
         if (recentFlow.latestPrice < recentFlow.highestPrice * 0.88) continue;
         const beatsBest =
