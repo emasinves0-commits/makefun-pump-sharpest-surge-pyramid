@@ -1,19 +1,18 @@
-// Entrypoint for the Pump.fun 6h Paper Sprint entry
-// "Sharpest Surge Pyramid".
+// Titik masuk entri Pump.fun 6h Paper Sprint "Sharpest Surge Pyramid".
 //
-// The grader launches this file with `node /bot/main.ts`. The vendored
-// shim in vendor/makefun-bot.ts owns the wire protocol: it performs
-// the hello handshake, then hands each batch of chain events for one
-// slot to the callback below and ships back whatever orders come out.
-// Every trading decision lives in strategy.ts; this file only wires
-// the strategy instance to the shim. It uses no Bun-only APIs, so the
-// same file runs under Node 22 and Bun.
+// Grader menjalankan file ini dengan `node /bot/main.ts`. Shim vendored
+// di vendor/makefun-bot.ts memegang protokol kabel: ia melakukan
+// jabat tangan hello, lalu menyerahkan tiap batch event rantai untuk
+// satu slot ke callback di bawah dan mengirim balik order apa pun yang
+// keluar. Semua keputusan trading hidup di strategy.ts; file ini hanya
+// menyambungkan instance strategi ke shim. Tidak ada API khusus Bun,
+// jadi file yang sama berjalan di Node 22 maupun Bun.
 
 import { runBot } from './vendor/makefun-bot.ts';
 import { createStrategy, DEFAULT_PARAMS } from './strategy.ts';
 
-const surgeStrategy = createStrategy(DEFAULT_PARAMS);
+const pyramid = createStrategy(DEFAULT_PARAMS);
 
 await runBot({
-  onBatch: (state, batch) => surgeStrategy.onBatch(state, batch),
+  onBatch: (state, batch) => pyramid.onBatch(state, batch),
 });
