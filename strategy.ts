@@ -139,7 +139,7 @@ export const DEFAULT_PARAMS: Params = {
   pullback: 0.1,
   reclaim: 0.97,
   waveMinNetSol: 0.5,
-  waveStakeMul: 1.8,
+  waveStakeMul: 1.4,
   surgeMinBuyers: 12,
   surgeMinNetSol: 1.8,
   surgeMinReserveGrowth: 0.5,
@@ -205,7 +205,7 @@ export const DEFAULT_PARAMS: Params = {
   flushBounce: 1.12,
   flushMinNetSol: 0.5,
   flushMinBuyers: 5,
-  flushStakeMul: 1.9,
+  flushStakeMul: 1.5,
   flushMaxAge: 3500,
 };
 

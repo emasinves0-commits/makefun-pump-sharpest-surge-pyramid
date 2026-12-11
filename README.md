@@ -38,7 +38,7 @@ bundle has left and the cap table is surging back).
 Positions pyramid only inside profit: adds require the position to be
 at least 5% ahead and a fresh 2% price step, at a flat size — winners
 get funded, losers are never averaged down. Exits ride graduations: a
-−15% hard stop, a 25% tranche at +120%, a 30% trailing stop armed at
+−15% hard stop, a 25% tranche at +120%, a 25% trailing stop armed at
 +70%, and creator-sell, flow-fade, big-sell, staleness and
 maximum-hold exits. Deep into a profitable graduation (reserve at
 least 50 SOL, position at least +50%) the bot holds through the
